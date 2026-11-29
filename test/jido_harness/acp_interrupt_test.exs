@@ -152,6 +152,31 @@ defmodule Jido.Harness.ACPInterruptTest do
     assert Enum.any?(events, &(&1.type == :approval_resolved and &1.payload["decision"] == "deny"))
   end
 
+  test "an agent that ends the prompt with end_turn when its permission is denied still reports an interruption", %{
+    log: log
+  } do
+    # The client answers the pending permission "cancelled" before it sends
+    # session/cancel, and this agent takes that answer for the end of the turn.
+    env = Map.put(slow_cancel(log, 600), "HARNESS_FIXTURE_CANCELLED_PERMISSION_ENDS_TURN", "1")
+    assert {:ok, session_id} = Session.start(:kimi, %{env: env})
+    assert {:ok, _info} = await_ready(session_id)
+
+    assert {:ok, turn_id} = Session.send_message(session_id, "request approval")
+    assert {:ok, queued_id} = Session.follow_up(session_id, "after")
+    assert {:ok, %{pending_approvals: 1}} = await_approval(session_id)
+    assert :ok = Session.interrupt(session_id)
+
+    assert {:ok, %{status: :interrupted, error: nil, text: "denied"}} = Session.await(session_id, turn_id, 2_000)
+    assert {:ok, %{status: :completed, text: "fixture-ok"}} = Session.await(session_id, queued_id, 2_000)
+
+    assert {:ok, events} = Session.replay(session_id, limit: 1_000)
+
+    assert [%{payload: %{"stop_reason" => "end_turn"}}] =
+             Enum.filter(events, &(&1.turn_id == turn_id and &1.type == :turn_interrupted))
+
+    refute Enum.any?(events, &(&1.turn_id == turn_id and &1.type == :turn_completed))
+  end
+
   test "closing a session whose turn is settling does not wait for the agent", %{log: log} do
     assert {:ok, session_id} = Session.start(:kimi, %{env: slow_cancel(log, 60_000)})
     assert {:ok, _info} = await_ready(session_id)

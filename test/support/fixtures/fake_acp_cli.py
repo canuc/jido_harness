@@ -353,7 +353,7 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": request_id, "result": {}})
     elif request_id == 99 and pending_prompt is not None:
         outcome = message.get("result", {}).get("outcome", {})
-        if outcome.get("outcome") == "cancelled":
+        if outcome.get("outcome") == "cancelled" and os.environ.get("HARNESS_FIXTURE_CANCELLED_PERMISSION_ENDS_TURN") != "1":
             # The client is cancelling the turn: its session/cancel follows.
             continue
         selected = outcome.get("optionId", "")

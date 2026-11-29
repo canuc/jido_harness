@@ -75,8 +75,11 @@ sent while the agent still refuses new prompts, and so that what the agent
 reports meanwhile stays with the turn it belongs to. `interrupt_settle_timeout_ms`
 (default 5 seconds) bounds the wait: when it passes, the turn ends as
 interrupted and the next one starts. An agent that ends the prompt with
-another stop reason, or an error, ends the turn at that point. A turn runtime
-or idle timeout, `close/1` and `kill/1` do not wait for the agent.
+another stop reason, such as `end_turn`, or with an error also ends the turn
+at that point, and the turn is still `:turn_interrupted`, because the caller
+asked for the stop; the agent's own stop reason stays in the event payload as
+`stop_reason`. A turn runtime or idle timeout, `close/1` and `kill/1` do not
+wait for the agent.
 
 ## Session close and kill
 

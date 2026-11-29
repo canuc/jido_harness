@@ -495,14 +495,22 @@ defmodule Jido.Harness.SessionAdapters.ACPTransport do
     end
   end
 
+  # Whatever the agent answers to a prompt the caller cancelled, the turn was
+  # interrupted: an agent may end it with "end_turn" when it takes the denial
+  # of a pending permission for the end of the turn, before it reads the
+  # cancel. Its own stop reason stays in the payload.
   defp finish_prompt(state, turn_id, {:ok, result}) do
-    type = if result["stopReason"] == "cancelled", do: :turn_interrupted, else: :turn_completed
+    type =
+      if result["stopReason"] == "cancelled" or interrupted?(state, turn_id),
+        do: :turn_interrupted,
+        else: :turn_completed
+
     emit(state, type, %{"stop_reason" => result["stopReason"]}, turn_id: turn_id)
     deny_pending_approvals(state)
   end
 
-  # An agent may refuse the cancelled prompt with an error rather than a stop
-  # reason. The caller asked for the turn to stop, so it did not fail.
+  # An agent may also refuse the cancelled prompt with an error rather than a
+  # stop reason. The caller asked for the turn to stop, so it did not fail.
   defp finish_prompt(%{interrupted_turn_id: turn_id} = state, turn_id, {:error, reason}) when not is_nil(turn_id) do
     error = process_error(reason, state.provider)
     emit(state, :turn_interrupted, %{"reason" => "interrupted", "error" => error_message(error)}, turn_id: turn_id)
@@ -835,6 +843,9 @@ defmodule Jido.Harness.SessionAdapters.ACPTransport do
 
   # Asks the agent to stop, once: it was asked already when the turn has been
   # interrupted.
+  defp interrupted?(%{interrupted_turn_id: interrupted}, turn_id),
+    do: not is_nil(interrupted) and interrupted == turn_id
+
   defp cancel_prompt(%{interrupted_turn_id: turn_id}, turn_id), do: :ok
   defp cancel_prompt(state, _turn_id), do: Client.cancel(state.client, state.provider_session_id)
 
