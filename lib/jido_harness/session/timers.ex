@@ -44,11 +44,21 @@ defmodule Jido.Harness.Session.Timers do
   end
 
   @doc false
+  @spec schedule_interrupt_settle(State.t()) :: State.t()
+  def schedule_interrupt_settle(state) do
+    cancel(state.interrupt_timer)
+    token = make_ref()
+    timer = Process.send_after(self(), {:session_timeout, :interrupt, token}, state.request.interrupt_settle_timeout_ms)
+    %{state | interrupt_timer: timer, interrupt_token: token}
+  end
+
+  @doc false
   @spec cancel_all(State.t()) :: :ok
   def cancel_all(state) do
     cancel(state.session_idle_timer)
     cancel(state.turn_runtime_timer)
     cancel(state.turn_idle_timer)
+    cancel(state.interrupt_timer)
     :ok
   end
 

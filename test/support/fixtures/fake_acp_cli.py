@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import threading
 import time
 
 if os.environ.get("HARNESS_FIXTURE_EXIT_BEFORE_INIT") == "1":
@@ -14,19 +15,46 @@ pending_prompt = None
 pending_steer = None
 authenticated = False
 configured_mode = None
+# The prompt whose session/cancel is still to be answered, when the answer is
+# delayed with HARNESS_FIXTURE_CANCEL_DELAY_MS.
+cancelling_prompt = None
+# Output is written by the main loop and by the delayed answer to a cancel.
+output_lock = threading.RLock()
 
 
 def send(value, fragmented=False):
     line = json.dumps(value, separators=(",", ":")) + "\n"
-    if fragmented:
-        midpoint = max(1, len(line) // 2)
-        sys.stdout.write(line[:midpoint])
+    with output_lock:
+        if fragmented:
+            midpoint = max(1, len(line) // 2)
+            sys.stdout.write(line[:midpoint])
+            sys.stdout.flush()
+            time.sleep(0.01)
+            sys.stdout.write(line[midpoint:])
+        else:
+            sys.stdout.write(line)
         sys.stdout.flush()
-        time.sleep(0.01)
-        sys.stdout.write(line[midpoint:])
-    else:
-        sys.stdout.write(line)
-    sys.stdout.flush()
+
+
+def record_event(event, **fields):
+    # What the agent saw and when, for tests that check the order of the
+    # session/prompt and session/cancel messages.
+    record_path = os.environ.get("HARNESS_FIXTURE_EVENT_LOG")
+    if record_path:
+        fields.update({"event": event, "at": time.time()})
+        with open(record_path, "a") as record:
+            record.write(json.dumps(fields) + "\n")
+
+
+def answer_cancelled_prompt(request_id):
+    global cancelling_prompt
+    with output_lock:
+        if os.environ.get("HARNESS_FIXTURE_CANCEL_ERROR") == "1":
+            send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32800, "message": "fixture request cancelled"}})
+        else:
+            complete_prompt(request_id, text="late-from-cancelled", stop_reason="cancelled")
+        cancelling_prompt = None
+        record_event("cancel_answered")
 
 
 def session_capabilities():
@@ -193,6 +221,22 @@ for line in sys.stdin:
             for block in message.get("params", {}).get("prompt", [])
             if isinstance(block, dict)
         )
+        record_event("prompt", text=text, cancelling=cancelling_prompt is not None)
+        if cancelling_prompt is not None and os.environ.get("HARNESS_FIXTURE_CANCEL_REFUSES_PROMPTS") == "1":
+            # As Antigravity does while a cancelled prompt is unanswered.
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "error": {
+                        "code": -32000,
+                        "message": "Can't add this prompt to session "
+                        + session_id
+                        + ": the running prompt is being cancelled; wait for it to finish, then send this prompt again",
+                    },
+                }
+            )
+            continue
         if text == "write-isolated-fixture":
             if os.environ.get("CODEX_EPHEMERAL") != "1" or os.environ.get("CODEX_IGNORE_USER_CONFIG") != "1" or configured_mode != "agent":
                 sys.exit(1)
@@ -277,7 +321,15 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": pending_steer, "result": {"outcome": "startedNewTurn"}})
             pending_steer = None
     elif method == "session/cancel" and pending_prompt is not None:
-        complete_prompt(pending_prompt, text="", stop_reason="cancelled")
+        record_event("cancel")
+        cancel_delay = os.environ.get("HARNESS_FIXTURE_CANCEL_DELAY_MS")
+        if cancel_delay:
+            cancelling_prompt = pending_prompt
+            answer = threading.Timer(int(cancel_delay) / 1000.0, answer_cancelled_prompt, args=[pending_prompt])
+            answer.daemon = True
+            answer.start()
+        else:
+            complete_prompt(pending_prompt, text="", stop_reason="cancelled")
         pending_prompt = None
     elif method == "_session/steering":
         # As claude-agent-acp does: the input joins the running turn, which
@@ -301,6 +353,9 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": request_id, "result": {}})
     elif request_id == 99 and pending_prompt is not None:
         outcome = message.get("result", {}).get("outcome", {})
+        if outcome.get("outcome") == "cancelled":
+            # The client is cancelling the turn: its session/cancel follows.
+            continue
         selected = outcome.get("optionId", "")
         complete_prompt(pending_prompt, text="approved" if selected == "allow-once" else "denied")
         pending_prompt = None

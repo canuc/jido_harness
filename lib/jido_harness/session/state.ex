@@ -36,6 +36,8 @@ defmodule Jido.Harness.Session.State do
     :turn_runtime_token,
     :turn_idle_timer,
     :turn_idle_token,
+    :interrupt_timer,
+    :interrupt_token,
     :secrets,
     status: :starting,
     sequence: 0,

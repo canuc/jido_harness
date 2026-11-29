@@ -150,6 +150,7 @@ defmodule Jido.Harness.SessionManager do
     :max_retained_turns,
     :max_result_bytes,
     :max_pending_approvals,
+    :interrupt_settle_timeout_ms,
     :retention
   ]
   @empty_values [nil, [], %{}, :default]

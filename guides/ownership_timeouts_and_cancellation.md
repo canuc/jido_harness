@@ -41,6 +41,7 @@ caller-independent until explicitly stopped or pruned.
 | `turn_idle_timeout_ms` | inactive session turn | yes |
 | `session_idle_timeout_ms` | idle time between turns | closes session |
 | `approval_timeout_ms` | unresolved approval | denies the request; the provider can continue |
+| `interrupt_settle_timeout_ms` | wait for the agent to answer a cancelled prompt | ends the interrupted turn and starts the next |
 
 Timeout fields default to `:infinity` unless a caller or provider default sets
 them. Production applications should choose finite values based on the work.
@@ -67,6 +68,15 @@ available until pruning.
 
 Interrupt ends one active turn and preserves the session when supported. The
 turn receives `:turn_interrupted`; the session can accept later input.
+
+Interrupt asks the agent to stop and returns. The turn stays active until the
+agent answers its cancelled prompt, so that a turn queued behind it is not
+sent while the agent still refuses new prompts, and so that what the agent
+reports meanwhile stays with the turn it belongs to. `interrupt_settle_timeout_ms`
+(default 5 seconds) bounds the wait: when it passes, the turn ends as
+interrupted and the next one starts. An agent that ends the prompt with
+another stop reason, or an error, ends the turn at that point. A turn runtime
+or idle timeout, `close/1` and `kill/1` do not wait for the agent.
 
 ## Session close and kill
 

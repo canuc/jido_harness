@@ -183,6 +183,11 @@ defmodule Jido.Harness.SessionWorker do
 
   def handle_call({:follow_up, _input}, _from, state), do: {:reply, {:error, :closed}, state}
 
+  # An interrupted turn takes no more input, though it stays active until the
+  # agent has answered its cancelled prompt.
+  def handle_call({:steer, _input}, _from, %{interrupt_token: token} = state) when not is_nil(token),
+    do: {:reply, {:error, :no_active_turn}, state}
+
   def handle_call({:steer, input}, from, %{active: active} = state) when not is_nil(active) do
     with {:ok, request} <- TurnRequest.new(input),
          :ok <- RequestValidator.validate_turn_request(state, request),
@@ -206,13 +211,20 @@ defmodule Jido.Harness.SessionWorker do
   def handle_call({:steer, _input}, _from, state), do: {:reply, {:error, :no_active_turn}, state}
 
   def handle_call({:interrupt, turn_id}, _from, %{active: active} = state) when not is_nil(active) do
-    if turn_id in [:active, active.id] do
-      case ACP.interrupt(state.handle, active.id) do
-        :ok -> {:reply, :ok, Lifecycle.finish_turn(state, :turn_interrupted, %{"reason" => "interrupted"}, nil)}
-        {:error, reason} -> {:reply, {:error, reason}, state}
-      end
-    else
-      {:reply, {:error, :not_active}, state}
+    cond do
+      turn_id not in [:active, active.id] ->
+        {:reply, {:error, :not_active}, state}
+
+      Lifecycle.interrupting?(state) ->
+        {:reply, :ok, state}
+
+      true ->
+        # The turn ends when the agent answers its cancelled prompt, or when
+        # `interrupt_settle_timeout_ms` passes; a queued turn starts only then.
+        case ACP.interrupt(state.handle, active.id) do
+          :ok -> {:reply, :ok, Lifecycle.begin_interrupt(state)}
+          {:error, reason} -> {:reply, {:error, reason}, state}
+        end
     end
   end
 
@@ -328,13 +340,25 @@ defmodule Jido.Harness.SessionWorker do
     {:noreply, Lifecycle.terminate_session(state, :session_closed, %{"reason" => "idle_timeout"})}
   end
 
+  def handle_info({:session_timeout, :interrupt, token}, %{interrupt_token: token, active: active} = state)
+      when not is_nil(active) do
+    # The agent never answered the cancelled prompt. End the turn as the
+    # interrupt did before, and let the next one try.
+    _ = ACP.abandon(state.handle, active.id)
+
+    {:noreply,
+     Lifecycle.finish_turn(state, :turn_interrupted, %{"reason" => "interrupted", "timeout" => "interrupt_settle"}, nil)}
+  end
+
+  def handle_info({:session_timeout, :interrupt, _token}, state), do: {:noreply, state}
+
   def handle_info({:session_timeout, kind, token}, state) when kind in [:runtime, :turn_idle] do
     expected = if kind == :runtime, do: state.turn_runtime_token, else: state.turn_idle_token
 
     if token == expected and state.active do
       error = Error.new(:timeout, "turn #{kind} timeout exceeded", provider: state.provider)
 
-      case ACP.interrupt(state.handle, state.active.id) do
+      case ACP.abandon(state.handle, state.active.id) do
         :ok ->
           {:noreply,
            Lifecycle.finish_turn(

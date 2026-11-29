@@ -4,7 +4,14 @@ defmodule Jido.Harness.SessionLimitsTest do
   alias Jido.Harness.Session.{ActiveTurn, Lifecycle}
 
   test "all memory limits reject invalid values and accept string keys" do
-    for key <- [:max_queued_turns, :max_queued_bytes, :max_retained_turns, :max_result_bytes, :max_pending_approvals] do
+    for key <- [
+          :max_queued_turns,
+          :max_queued_bytes,
+          :max_retained_turns,
+          :max_result_bytes,
+          :max_pending_approvals,
+          :interrupt_settle_timeout_ms
+        ] do
       for invalid <- [0, -1, "10", nil, :infinity] do
         assert {:error, _} = SessionRequest.new(%{key => invalid})
       end

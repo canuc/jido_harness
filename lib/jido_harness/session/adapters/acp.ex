@@ -52,6 +52,10 @@ defmodule Jido.Harness.SessionAdapters.ACP do
     do: Jido.Harness.SessionAdapter.call(handle, {:interrupt, turn_id})
 
   @impl true
+  def abandon(handle, turn_id),
+    do: Jido.Harness.SessionAdapter.call(handle, {:abandon, turn_id})
+
+  @impl true
   def respond_approval(handle, request_id, response),
     do: Jido.Harness.SessionAdapter.call(handle, {:respond_approval, {request_id, response}})
 

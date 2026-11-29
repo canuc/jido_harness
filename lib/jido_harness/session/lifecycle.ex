@@ -43,6 +43,25 @@ defmodule Jido.Harness.Session.Lifecycle do
     end
   end
 
+  @doc """
+  Records that the active turn was asked to stop, without ending it.
+
+  The agent still owes an answer to the cancelled prompt, and refuses a new
+  prompt until it has given it. The turn therefore stays active, and keeps
+  the updates that arrive for it, until the transport reports the end of its
+  prompt or the settle timeout passes.
+  """
+  @spec begin_interrupt(State.t()) :: State.t()
+  def begin_interrupt(state) do
+    state = deny_pending_approvals(state, "interrupted")
+    state = if state.status == :awaiting_approval, do: %{state | status: :running}, else: state
+    Timers.schedule_interrupt_settle(state)
+  end
+
+  @doc false
+  @spec interrupting?(State.t()) :: boolean()
+  def interrupting?(state), do: not is_nil(state.interrupt_token)
+
   @doc false
   @spec finish_turn(State.t(), atom(), map(), term(), Event.t() | nil, boolean()) :: State.t()
   def finish_turn(state, type, payload, error, event \\ nil, continue_session? \\ true)
@@ -88,6 +107,7 @@ defmodule Jido.Harness.Session.Lifecycle do
 
     Timers.cancel(state.turn_runtime_timer)
     Timers.cancel(state.turn_idle_timer)
+    Timers.cancel(state.interrupt_timer)
     waiters = Waiters.reply(state.waiters, active.id, {:ok, result})
 
     state = %{
@@ -97,6 +117,8 @@ defmodule Jido.Harness.Session.Lifecycle do
         pending_approvals: %{},
         turn_runtime_timer: nil,
         turn_idle_timer: nil,
+        interrupt_timer: nil,
+        interrupt_token: nil,
         waiters: waiters
     }
 
@@ -136,7 +158,7 @@ defmodule Jido.Harness.Session.Lifecycle do
 
     state =
       if state.active do
-        _ = ACP.interrupt(state.handle, state.active.id)
+        _ = ACP.abandon(state.handle, state.active.id)
 
         finish_turn(
           state,
@@ -200,8 +222,10 @@ defmodule Jido.Harness.Session.Lifecycle do
     # A native background callback can ask permission between harness turns.
     # Forward that session-level request to the host; a concrete old turn
     # still has no authority to ask after it ended.
+    # An interrupted turn is over for approvals, though it stays active until
+    # the agent has answered the cancelled prompt.
     stale =
-      event.turn_id != active_turn_id or stale_turn_event?(state, event) or
+      event.turn_id != active_turn_id or stale_turn_event?(state, event) or interrupting?(state) or
         (is_nil(active_turn_id) and state.status not in [:idle, :awaiting_approval])
 
     full =

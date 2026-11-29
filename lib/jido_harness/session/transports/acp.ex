@@ -34,6 +34,8 @@ defmodule Jido.Harness.SessionAdapters.ACPTransport do
        provider_session_id: request.provider_session_id,
        active_turn_id: nil,
        prompt_task: nil,
+       # the turn whose prompt was cancelled and not yet answered
+       interrupted_turn_id: nil,
        pending_updates: :queue.new(),
        pending_prompt_result: nil,
        handler_flush_timer: nil,
@@ -103,15 +105,30 @@ defmodule Jido.Harness.SessionAdapters.ACPTransport do
 
   def handle_call({:steer, _request, _turn_id}, _from, state), do: {:reply, {:error, :not_active}, state}
 
+  # The agent answers the cancelled prompt, with stopReason "cancelled" or
+  # another end, and may refuse a new prompt before it has. Keep the prompt and
+  # its turn, so that the answer is seen and the updates that precede it stay
+  # attributed to the turn they belong to.
   def handle_call({:interrupt, requested}, _from, %{active_turn_id: turn_id} = state)
       when requested in [:active, turn_id] and not is_nil(turn_id) do
-    state = state |> deny_pending_approvals() |> cancel_prompt_wait()
-    :ok = Client.cancel(state.client, state.provider_session_id)
-    stop_prompt_task(state.prompt_task)
-    {:reply, :ok, %{state | active_turn_id: nil, prompt_task: nil}}
+    state = deny_pending_approvals(state)
+    cancel_prompt(state, turn_id)
+    {:reply, :ok, %{state | interrupted_turn_id: turn_id}}
   end
 
   def handle_call({:interrupt, _turn_id}, _from, state), do: {:reply, {:error, :not_active}, state}
+
+  # Cancels the prompt and stops waiting for its answer: nothing more is
+  # reported for the turn, and a new prompt may follow at once.
+  def handle_call({:abandon, requested}, _from, %{active_turn_id: turn_id} = state)
+      when requested in [:active, turn_id] and not is_nil(turn_id) do
+    state = state |> deny_pending_approvals() |> cancel_prompt_wait()
+    cancel_prompt(state, turn_id)
+    stop_prompt_task(state.prompt_task)
+    {:reply, :ok, %{state | active_turn_id: nil, prompt_task: nil, interrupted_turn_id: nil}}
+  end
+
+  def handle_call({:abandon, _turn_id}, _from, state), do: {:reply, {:error, :not_active}, state}
 
   def handle_call({:respond_approval, {request_id, %ApprovalResponse{} = response}}, _from, state) do
     case Map.pop(state.approvals, request_id) do
@@ -137,7 +154,7 @@ defmodule Jido.Harness.SessionAdapters.ACPTransport do
     state = %{state | closing?: true} |> deny_pending_approvals() |> cancel_prompt_wait()
     stop_prompt_task(state.prompt_task)
     stop_client(state.client, state.provider_session_id)
-    {:stop, :normal, :ok, %{state | client: nil, prompt_task: nil, active_turn_id: nil}}
+    {:stop, :normal, :ok, %{state | client: nil, prompt_task: nil, active_turn_id: nil, interrupted_turn_id: nil}}
   end
 
   @impl true
@@ -193,6 +210,16 @@ defmodule Jido.Harness.SessionAdapters.ACPTransport do
     end)
 
     {:noreply, state |> Map.put(:pending_updates, pending_updates) |> maybe_finish_prompt()}
+  end
+
+  # The turn was cancelled: nothing it asks for is granted.
+  def handle_info(
+        {:acp_permission_request, handler, ref, _provider_session_id, _tool_call, _options, _message},
+        %{interrupted_turn_id: turn_id} = state
+      )
+      when not is_nil(turn_id) do
+    send(handler, {:jido_harness_approval_response, ref, %{"outcome" => "cancelled"}})
+    {:noreply, state}
   end
 
   def handle_info(
@@ -276,7 +303,7 @@ defmodule Jido.Harness.SessionAdapters.ACPTransport do
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{prompt_task: %{ref: ref}, active_turn_id: turn_id} = state) do
     emit(state, :turn_failed, %{"error" => "ACP prompt worker exited: #{inspect(reason)}"}, turn_id: turn_id)
     state = cancel_prompt_wait(state)
-    {:noreply, %{state | prompt_task: nil, active_turn_id: nil}}
+    {:noreply, %{state | prompt_task: nil, active_turn_id: nil, interrupted_turn_id: nil}}
   end
 
   def handle_info({:EXIT, client, reason}, %{client: client, closing?: false} = state) when is_pid(client),
@@ -474,6 +501,14 @@ defmodule Jido.Harness.SessionAdapters.ACPTransport do
     deny_pending_approvals(state)
   end
 
+  # An agent may refuse the cancelled prompt with an error rather than a stop
+  # reason. The caller asked for the turn to stop, so it did not fail.
+  defp finish_prompt(%{interrupted_turn_id: turn_id} = state, turn_id, {:error, reason}) when not is_nil(turn_id) do
+    error = process_error(reason, state.provider)
+    emit(state, :turn_interrupted, %{"reason" => "interrupted", "error" => error_message(error)}, turn_id: turn_id)
+    deny_pending_approvals(state)
+  end
+
   defp finish_prompt(state, turn_id, {:error, reason}) do
     error = process_error(reason, state.provider)
     payload = %{"error" => error_message(error)}
@@ -519,6 +554,7 @@ defmodule Jido.Harness.SessionAdapters.ACPTransport do
     %{
       state
       | active_turn_id: nil,
+        interrupted_turn_id: nil,
         pending_prompt_result: nil,
         handler_flush_timer: nil
     }
@@ -796,6 +832,11 @@ defmodule Jido.Harness.SessionAdapters.ACPTransport do
   defp continue_configuration({:error, reason}), do: {:halt, {:error, reason}}
   defp config_value(value) when is_atom(value), do: Atom.to_string(value)
   defp config_value(value), do: value
+
+  # Asks the agent to stop, once: it was asked already when the turn has been
+  # interrupted.
+  defp cancel_prompt(%{interrupted_turn_id: turn_id}, turn_id), do: :ok
+  defp cancel_prompt(state, _turn_id), do: Client.cancel(state.client, state.provider_session_id)
 
   defp stop_prompt_task(nil), do: :ok
   defp stop_prompt_task(task), do: Task.shutdown(task, 1_000)

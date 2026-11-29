@@ -32,7 +32,8 @@ defmodule Jido.Harness.SessionRequest do
     :max_queued_bytes,
     :max_retained_turns,
     :max_result_bytes,
-    :max_pending_approvals
+    :max_pending_approvals,
+    :interrupt_settle_timeout_ms
   ]
 
   @schema Zoi.struct(
@@ -65,7 +66,8 @@ defmodule Jido.Harness.SessionRequest do
               max_queued_bytes: Zoi.integer() |> Zoi.default(4_194_304),
               max_retained_turns: Zoi.integer() |> Zoi.default(100),
               max_result_bytes: Zoi.integer() |> Zoi.default(4_194_304),
-              max_pending_approvals: Zoi.integer() |> Zoi.default(128)
+              max_pending_approvals: Zoi.integer() |> Zoi.default(128),
+              interrupt_settle_timeout_ms: Zoi.integer() |> Zoi.default(5_000)
             },
             coerce: true
           )
@@ -134,7 +136,14 @@ defmodule Jido.Harness.SessionRequest do
     cond do
       field =
           Enum.find(
-            [:max_queued_turns, :max_queued_bytes, :max_retained_turns, :max_result_bytes, :max_pending_approvals],
+            [
+              :max_queued_turns,
+              :max_queued_bytes,
+              :max_retained_turns,
+              :max_result_bytes,
+              :max_pending_approvals,
+              :interrupt_settle_timeout_ms
+            ],
             fn field -> Map.has_key?(attrs, field) and not (is_integer(attrs[field]) and attrs[field] > 0) end
           ) ->
         {:error, Jido.Harness.Error.validation("#{field} must be a positive integer")}

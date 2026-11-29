@@ -17,7 +17,20 @@ defmodule Jido.Harness.SessionAdapter do
 
   @callback open(SessionRequest.t(), context()) :: {:ok, handle()} | {:error, term()}
   @callback send(handle(), TurnRequest.t(), String.t()) :: :ok | {:error, term()}
+
+  @doc """
+  Asks the agent to stop the active turn and keeps waiting for the answer to
+  its prompt. The turn ends with the terminal event the agent's answer maps
+  to; the agent refuses a new prompt until it has answered.
+  """
   @callback interrupt(handle(), String.t() | :active) :: :ok | {:error, term()}
+
+  @doc """
+  Cancels the active turn and stops waiting for the answer to its prompt, so
+  that nothing more is reported for it. Used when the answer must not be
+  waited for: a timeout, a closing session, or an agent that never answered.
+  """
+  @callback abandon(handle(), String.t() | :active) :: :ok | {:error, term()}
   @callback close(handle()) :: :ok | {:error, term()}
   @callback steer(handle(), TurnRequest.t(), String.t()) :: :ok | {:error, term()}
   @callback respond_approval(handle(), String.t(), ApprovalResponse.t()) :: :ok | {:error, term()}

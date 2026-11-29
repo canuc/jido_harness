@@ -127,6 +127,14 @@ Interrupt ends the active turn while preserving a healthy session when the
 ACP agent supports it. The turn receives one `:turn_interrupted` terminal
 event.
 
+The call returns once the agent has been asked to stop. The turn stays the
+active one, and keeps what the agent still reports for it, until the agent
+answers its cancelled prompt; only then does the next queued turn start. Some
+agents refuse a new prompt until they have answered. If the agent has not
+answered within `interrupt_settle_timeout_ms` (default 5 seconds), the turn
+ends as interrupted anyway and the next one is sent. While it settles, the
+turn takes no steering input and `Jido.Harness.Session.send_message` returns `{:error, :busy}`.
+
 ## Steering, approvals, and configuration
 
 Approval responses and configuration changes depend on the selected profile:
